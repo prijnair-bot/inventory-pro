@@ -1,0 +1,101 @@
+# SpendWatch configuration: EXAMPLE.
+#
+# Copy to config.toml (git-ignored) for local use, and paste your real version
+# into the SPENDWATCH_CONFIG repository secret for the scheduled GitHub Action.
+# Never commit your real config: it holds names, account numbers and budgets.
+
+[general]
+timezone = "Australia/Sydney"
+lookback_days = 45
+
+# ---------------------------------------------------------------- accounts
+# `match` is a piece of the account number or name as Open Banking reports it
+# (for CSV files, the key after the colon: --csv file.csv:joint_everyday).
+# kind: everyday | savings | credit_card | loan
+[accounts.joint_everyday]
+label = "Joint everyday"
+match = "1234"
+
+[accounts.groceries_debit]
+label = "Grocery account"
+match = "5678"
+
+[accounts.savings]
+label = "House savings"
+kind = "savings"
+match = "9012"
+
+[accounts.credit_card]
+label = "Credit card"
+kind = "credit_card"
+match = "3456"
+
+# ----------------------------------------------------------------- budgets
+# period = "week" (Mon–Sun) or "month". Alerts fire once at each warn_at level.
+[budgets.groceries]
+label = "Groceries"
+period = "week"
+limit = 175
+warn_at = [0.8, 1.0]
+
+[budgets.eating_out]
+label = "Eating out & takeaway"
+period = "week"
+limit = 90
+
+[budgets.shopping]
+label = "Shopping"
+period = "month"
+limit = 300
+
+[budgets.overseas]
+label = "Money sent overseas"
+period = "month"
+limit = 1000
+warn_at = [1.0]
+
+# ------------------------------------------------------------------ alerts
+[alerts]
+large_purchase = 150          # any single non-bill purchase at or above this
+grocery_trip_nudge = 3        # nudge on the 3rd (then 5th, 7th…) grocery trip in a week
+bnpl_alert_from = "2027-03-01"  # after this date, ANY Amex/Afterpay/Zip payment is flagged
+card_watch_from = "2026-12-07"  # after this date, groceries/eating out/shopping on the credit card are flagged
+card_watch_categories = ["groceries", "eating_out", "shopping"]
+
+[schedule]
+midweek_day = "wed"
+midweek_hour = 18
+summary_day = "sun"
+summary_hour = 19
+savings_check_day = 28
+
+[savings]
+monthly_target = 4000
+house_goal = 100000
+house_goal_date = "2027-12-31"
+one_off_above = 10000      # gifts / lump sums this size aren't counted as monthly saving
+
+# --------------------------------------------------- your own merchants/rules
+# Regular expressions, checked before the built-in rules.
+[rules]
+groceries = ["MY LOCAL GROCER", "SPICE HOUSE"]
+eating_out = ["FAVOURITE CAFE"]
+rent = ["Transfer to other Bank NetBank"]
+
+# Transfers between your own accounts (so they aren't counted as spending).
+# CommBank "Transfer to xx1234" and card repayments are detected automatically.
+[internal_transfers]
+patterns = ["YOUR FULL NAME", "PARTNER NAME"]
+
+# ------------------------------------------------------------------- trips
+# Everyday spending during a trip counts against the trip budget, not the weekly ones.
+[[trips]]
+name = "Holiday"
+start = "2027-04-01"
+end = "2027-04-10"
+budget = 3500
+
+# --------------------------------------------------------------- reminders
+[[reminders]]
+on = "2026-12-10"
+text = "Pay off the interest-free balance before it expires on the 14th."

@@ -1,0 +1,83 @@
+name: SpendWatch
+
+# Checks spending every 2 hours and sends Telegram alerts.
+# Scheduled workflows only run from the default branch.
+on:
+  schedule:
+    - cron: "17 */2 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: spendwatch
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: spendwatch
+    env:
+      SPENDWATCH_CONFIG: ${{ secrets.SPENDWATCH_CONFIG }}
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+      BASIQ_API_KEY: ${{ secrets.BASIQ_API_KEY }}
+      BASIQ_USER_ID: ${{ secrets.BASIQ_USER_ID }}
+      SPENDWATCH_STATE: .state/state.json
+    steps:
+      - name: Skip when not configured
+        id: guard
+        working-directory: .
+        run: |
+          if [ -z "$SPENDWATCH_CONFIG" ] || [ -z "$TELEGRAM_BOT_TOKEN" ] || [ -z "$BASIQ_API_KEY" ]; then
+            echo "SpendWatch secrets are not set yet; skipping."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v4
+        if: steps.guard.outputs.ready == 'true'
+
+      - uses: actions/setup-python@v5
+        if: steps.guard.outputs.ready == 'true'
+        with:
+          python-version: "3.12"
+
+      # The state file only holds hashed keys of alerts already sent (no amounts or names).
+      - name: Restore alert state
+        if: steps.guard.outputs.ready == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: spendwatch/.state
+          key: spendwatch-state-${{ github.run_id }}
+          restore-keys: spendwatch-state-
+
+      - name: Check spending and send alerts
+        if: steps.guard.outputs.ready == 'true'
+        # Output stays to counts only: workflow logs of a public repository are public.
+        run: python -m spendwatch run
+
+      - name: Save alert state
+        if: steps.guard.outputs.ready == 'true' && always()
+        uses: actions/cache/save@v4
+        with:
+          path: spendwatch/.state
+          key: spendwatch-state-${{ github.run_id }}
+
+  test:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: spendwatch
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m unittest discover -s tests -v

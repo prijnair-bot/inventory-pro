@@ -1,0 +1,59 @@
+"""Deliver messages to a Telegram group (both partners in one chat)."""
+
+from __future__ import annotations
+
+import json
+import os
+import urllib.error
+import urllib.request
+
+LIMIT = 4000  # Telegram allows 4096 characters per message
+
+
+class Console:
+    def send(self, text: str) -> None:
+        print(text)
+        print("-" * 40)
+
+
+class Telegram:
+    """Sends to one or more chats. TELEGRAM_CHAT_ID may hold several ids, comma-separated."""
+
+    def __init__(self, token: str | None = None, chat_ids: str | None = None, require_chat: bool = True):
+        self.token = token or os.environ.get("TELEGRAM_BOT_TOKEN", "")
+        ids = chat_ids or os.environ.get("TELEGRAM_CHAT_ID", "")
+        self.chat_ids = [c.strip() for c in ids.split(",") if c.strip()]
+        if not self.token:
+            raise RuntimeError("TELEGRAM_BOT_TOKEN must be set")
+        if require_chat and not self.chat_ids:
+            raise RuntimeError("TELEGRAM_CHAT_ID must be set (run `python -m spendwatch telegram-setup`)")
+
+    def _post(self, method: str, payload: dict) -> dict:
+        req = urllib.request.Request(
+            f"https://api.telegram.org/bot{self.token}/{method}",
+            data=json.dumps(payload).encode(),
+            headers={"Content-Type": "application/json"},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                return json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            # Never echo the URL: it contains the bot token.
+            raise RuntimeError(f"Telegram {method} failed: HTTP {e.code} {e.read()[:200]!r}") from None
+
+    def send(self, text: str) -> None:
+        chunks = [text[i : i + LIMIT] for i in range(0, len(text), LIMIT)] or [""]
+        for chat in self.chat_ids:
+            for chunk in chunks:
+                self._post("sendMessage", {"chat_id": chat, "text": chunk, "disable_web_page_preview": True})
+
+    def recent_chats(self) -> list[tuple[str, str]]:
+        """Chats that have messaged the bot recently: used once during setup to find the chat id."""
+        res = self._post("getUpdates", {})
+        found = {}
+        for u in res.get("result", []):
+            msg = u.get("message") or u.get("my_chat_member") or {}
+            chat = msg.get("chat") or {}
+            if chat:
+                found[str(chat["id"])] = chat.get("title") or chat.get("first_name") or ""
+        return list(found.items())

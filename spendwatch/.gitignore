@@ -1,0 +1,8 @@
+# Personal data never belongs in this (public) repository.
+config.toml
+.state/
+*.csv
+*.pdf
+*.ofx
+*.qif
+__pycache__/
