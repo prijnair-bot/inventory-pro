@@ -94,8 +94,72 @@ name = "Holiday"
 start = "2027-04-01"
 end = "2027-04-10"
 budget = 3500
+still_to_pay = 0          # bookings not yet charged
 
 # --------------------------------------------------------------- reminders
 [[reminders]]
 on = "2026-12-10"
 text = "Pay off the interest-free balance before it expires on the 14th."
+
+# ------------------------------------------------------------- pay and bills
+# Used for "safe to spend until payday". every = week | fortnight | month.
+[[income]]
+name = "Partner A's pay"
+amount = 1700
+every = "week"
+weekday = "thu"
+
+[[income]]
+name = "Partner B's pay"
+amount = 5000
+every = "month"
+day = 13
+
+[[bills]]
+name = "Rent"
+amount = 550
+every = "week"
+weekday = "mon"
+
+[[bills]]
+name = "Gym"
+amount = 75
+every = "fortnight"
+anchor = "2026-12-02"     # any date it was charged
+
+[[bills]]
+name = "Internet"
+amount = 80
+every = "month"
+day = 14
+
+[safe_to_spend]
+accounts = ["joint_everyday", "groceries_debit"]   # accounts everyday spending comes from
+buffer = 300                                       # always keep this much back
+days = ["mon", "thu"]                              # when to send the safe-to-spend message
+hour = 8
+
+# ------------------------------------------------------- pots and investing
+# Savings are kept for: emergency fund → trips → house deposit. Only money beyond
+# those (or saved above the monthly target while on schedule) is "free to invest".
+[pots]
+emergency_fund = 15000
+
+[invest]
+enabled = true
+review_day = 15
+review_hour = 19
+split = { "Gold" = 0.6, "Shares ETF" = 0.4 }
+
+[holdings]
+gold_grams = 0
+other_investments = 0
+# gold_price_per_gram_aud = 150   # manual price if the live price can't be fetched
+
+# ------------------------------------------------------------------- AI
+# Needs the ANTHROPIC_API_KEY secret. Claude Haiku 5.5 is the low-cost model.
+[ai]
+enabled = true
+model = "claude-haiku-5-5"
+language = "English"
+tip_in_summary = true

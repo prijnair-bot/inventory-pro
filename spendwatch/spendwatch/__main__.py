@@ -4,6 +4,9 @@ Commands
   run              fetch recent transactions, send any alerts that are due
   report           category totals per month from CSV exports (no sending)
   backtest         replay past CSV data day by day and print the alerts that would have fired
+  poll             answer Telegram messages (commands and /ask questions)
+  ask              ask the money bot a question from the command line
+  facts            print the money snapshot the bot and AI work from
   telegram-setup   find the chat id of your Telegram group
   telegram-test    send a test message
   basiq-connect    create the Open Banking user and print the bank consent link
@@ -35,25 +38,52 @@ def _now(cfg, override: str | None) -> datetime:
 
 
 def _load_txns(cfg, args, since: date):
-    if args.csv:
+    if getattr(args, "csv", None):
         txns = csvfiles.read_many(args.csv)
-        bal: dict[str, float] = {}
-        # Balance = the latest row of each savings account file, when the export has balances
-        return [t for t in txns if t.date >= since], bal
+        return [t for t in txns if t.date >= since], _csv_balances(args)
     from .sources import basiq
 
     return basiq.fetch(cfg, since)
+
+
+def _csv_balances(args) -> dict[str, float]:
+    """Balances given on the command line for offline testing: --balance account=amount."""
+    out = {}
+    for item in getattr(args, "balance", None) or []:
+        k, _, v = item.partition("=")
+        out[k.strip()] = float(v)
+    return out
+
+
+def load(cfg, args, now):
+    today = now.date()
+    since = min(today - timedelta(days=cfg.lookback_days), today.replace(day=1) - timedelta(days=7))
+    txns, balances = _load_txns(cfg, args, since)
+    txns = [t for t in txns if t.date <= today]  # matters when replaying history with --now
+    Categorizer(cfg).apply(txns)
+    return txns, balances
+
+
+def _extras(cfg, state, now, args):
+    from . import prices
+    from .ai import AI
+
+    ai = AI(cfg)
+    if getattr(args, "no_ai", False):
+        ai.enabled = False
+    price, _src = prices.gold_price(cfg, state, now.date())
+    change = prices.gold_change_this_month(state, now.date(), price)
+    return ai, price, change
 
 
 def cmd_run(args) -> int:
     cfg = config_mod.load(args.config)
     now = _now(cfg, args.now)
     today = now.date()
-    since = min(today - timedelta(days=cfg.lookback_days), today.replace(day=1) - timedelta(days=7))
-    txns, balances = _load_txns(cfg, args, since)
-    Categorizer(cfg).apply(txns)
+    txns, balances = load(cfg, args, now)
     state = State(args.state)
-    engine = Engine(cfg, state, now)
+    ai, price, change = _extras(cfg, state, now, args)
+    engine = Engine(cfg, state, now, ai=ai, gold_price=price, gold_change=change)
     msgs = engine.run(txns, balances)
     notifier = Console() if args.dry_run else Telegram()
     for m in msgs:
@@ -62,6 +92,80 @@ def cmd_run(args) -> int:
     # Logs may be public (GitHub Actions): print counts only, never amounts or merchants.
     print(f"spendwatch: {len(txns)} transactions checked, {len(msgs)} message(s) sent", file=sys.stderr)
     return 0
+
+
+def _context(args):
+    from .bot import Context
+
+    cfg = config_mod.load(args.config)
+    now = _now(cfg, getattr(args, "now", None))
+    state = State(getattr(args, "state", None))
+    ai, price, change = _extras(cfg, state, now, args)
+    cache = {}
+
+    def loader():
+        if "data" not in cache:
+            cache["data"] = load(cfg, args, now)
+        return cache["data"]
+
+    return Context(cfg=cfg, now=now, load=loader, ai=ai, gold_price=price, gold_change=change), state
+
+
+def cmd_ask(args) -> int:
+    from .bot import handle
+
+    ctx, _ = _context(args)
+    print(handle(" ".join(args.text), ctx, private=True))
+    return 0
+
+
+def cmd_facts(args) -> int:
+    import json
+
+    from . import facts
+
+    ctx, _ = _context(args)
+    txns, balances = ctx.load()
+    print(json.dumps(facts.build(ctx.cfg, txns, balances, ctx.now, ctx.gold_price, ctx.gold_change), indent=1))
+    return 0
+
+
+def cmd_poll(args) -> int:
+    """Answer Telegram messages. --once handles what is waiting and exits (for a scheduler);
+    without it, it keeps long-polling (for a computer that stays on)."""
+    import time
+
+    from .bot import handle
+
+    tg = Telegram()
+    state = State(args.state)
+    answered = 0
+    while True:
+        offset = state.data.get("telegram_offset")
+        try:
+            updates = tg.updates(offset, wait=0 if args.once else 25)
+        except Exception as e:  # network blip: wait and retry
+            print(f"spendwatch: telegram poll failed ({type(e).__name__})", file=sys.stderr)
+            if args.once:
+                return 1
+            time.sleep(10)
+            continue
+        for u in updates:
+            state.data["telegram_offset"] = u["update_id"] + 1
+            msg = u.get("message") or {}
+            chat = msg.get("chat") or {}
+            text = msg.get("text")
+            if not text or not tg.allowed(chat.get("id"), (msg.get("from") or {}).get("id")):
+                continue
+            ctx, _ = _context(args)  # fresh numbers for every question
+            reply = handle(text, ctx, private=chat.get("type") == "private")
+            if reply:
+                tg.send_to(chat["id"], reply)
+                answered += 1
+        state.save(_now(config_mod.load(args.config), None).date())
+        if args.once:
+            print(f"spendwatch: {answered} message(s) answered", file=sys.stderr)
+            return 0
 
 
 def cmd_report(args) -> int:
@@ -142,9 +246,32 @@ def main(argv=None) -> int:
     r = sub.add_parser("run", help="check for alerts and send them")
     r.add_argument("--dry-run", action="store_true", help="print messages instead of sending")
     r.add_argument("--csv", action="append", help="read CSV exports instead of Open Banking (path:account_key)")
+    r.add_argument("--balance", action="append", help="with --csv: an account balance for testing (account=amount)")
     r.add_argument("--state", default=os.environ.get("SPENDWATCH_STATE", ".state/state.json"))
     r.add_argument("--now", help="pretend it is this local time (ISO), for testing")
+    r.add_argument("--no-ai", action="store_true", help="don't call the AI model")
     r.set_defaults(fn=cmd_run)
+
+    def data_args(sp):
+        sp.add_argument("--csv", action="append", help="read CSV exports instead of Open Banking (path:account_key)")
+        sp.add_argument("--balance", action="append", help="with --csv: an account balance for testing (account=amount)")
+        sp.add_argument("--state", default=os.environ.get("SPENDWATCH_STATE", ".state/state.json"))
+        sp.add_argument("--now", help="pretend it is this local time (ISO), for testing")
+        sp.add_argument("--no-ai", action="store_true", help="don't call the AI model")
+
+    a = sub.add_parser("ask", help="ask the money bot a question, e.g. ask /safe or ask how are groceries going?")
+    a.add_argument("text", nargs="+")
+    data_args(a)
+    a.set_defaults(fn=cmd_ask)
+
+    fa = sub.add_parser("facts", help="print the money snapshot as JSON")
+    data_args(fa)
+    fa.set_defaults(fn=cmd_facts)
+
+    po = sub.add_parser("poll", help="answer Telegram messages")
+    po.add_argument("--once", action="store_true", help="answer waiting messages and exit")
+    data_args(po)
+    po.set_defaults(fn=cmd_poll)
 
     rp = sub.add_parser("report", help="monthly averages by category from CSV exports")
     rp.add_argument("--csv", action="append", required=True)

@@ -1,7 +1,8 @@
 """Small JSON state so each alert is sent once.
 
-It stores only opaque keys (period ids, hashed transaction fingerprints) and the
-date they were recorded: no amounts, merchant names or balances.
+It stores opaque keys (period ids, hashed transaction fingerprints) with the
+date they were recorded, the Telegram message position, and the public gold
+price per month: no balances, purchases or merchant names.
 """
 
 from __future__ import annotations

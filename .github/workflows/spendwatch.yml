@@ -1,6 +1,7 @@
 name: SpendWatch
 
-# Checks spending every 2 hours and sends Telegram alerts.
+# Every 2 hours: answers waiting Telegram messages, checks spending and sends alerts.
+# (Answers to questions arrive at the next run; a Firebase webhook will make them instant.)
 # Scheduled workflows only run from the default branch.
 on:
   schedule:
@@ -27,6 +28,8 @@ jobs:
       TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
       BASIQ_API_KEY: ${{ secrets.BASIQ_API_KEY }}
       BASIQ_USER_ID: ${{ secrets.BASIQ_USER_ID }}
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      TELEGRAM_ALLOWED_USERS: ${{ secrets.TELEGRAM_ALLOWED_USERS }}
       SPENDWATCH_STATE: .state/state.json
     steps:
       - name: Skip when not configured
@@ -48,7 +51,12 @@ jobs:
         with:
           python-version: "3.12"
 
-      # The state file only holds hashed keys of alerts already sent (no amounts or names).
+      - name: Install
+        if: steps.guard.outputs.ready == 'true'
+        run: pip install -r requirements.txt
+
+      # The state file holds hashed keys of alerts already sent, the Telegram message
+      # position and the public gold price: no balances, purchases or names.
       - name: Restore alert state
         if: steps.guard.outputs.ready == 'true'
         uses: actions/cache/restore@v4
@@ -56,6 +64,10 @@ jobs:
           path: spendwatch/.state
           key: spendwatch-state-${{ github.run_id }}
           restore-keys: spendwatch-state-
+
+      - name: Answer Telegram messages
+        if: steps.guard.outputs.ready == 'true'
+        run: python -m spendwatch poll --once
 
       - name: Check spending and send alerts
         if: steps.guard.outputs.ready == 'true'
@@ -80,4 +92,5 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - run: pip install -r requirements.txt
       - run: python -m unittest discover -s tests -v

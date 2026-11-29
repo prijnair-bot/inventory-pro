@@ -35,7 +35,7 @@ class Telegram:
             headers={"Content-Type": "application/json"},
         )
         try:
-            with urllib.request.urlopen(req, timeout=30) as r:
+            with urllib.request.urlopen(req, timeout=60) as r:
                 return json.loads(r.read())
         except urllib.error.HTTPError as e:
             # Never echo the URL: it contains the bot token.
@@ -46,6 +46,23 @@ class Telegram:
         for chat in self.chat_ids:
             for chunk in chunks:
                 self._post("sendMessage", {"chat_id": chat, "text": chunk, "disable_web_page_preview": True})
+
+    def send_to(self, chat_id, text: str) -> None:
+        chunks = [text[i : i + LIMIT] for i in range(0, len(text), LIMIT)] or [""]
+        for chunk in chunks:
+            self._post("sendMessage", {"chat_id": chat_id, "text": chunk, "disable_web_page_preview": True})
+
+    def allowed(self, chat_id, user_id=None) -> bool:
+        """Only the household gets answers: the alert chat(s), or private chats with the
+        Telegram user ids listed in TELEGRAM_ALLOWED_USERS (comma-separated)."""
+        users = {u.strip() for u in os.environ.get("TELEGRAM_ALLOWED_USERS", "").split(",") if u.strip()}
+        return str(chat_id) in self.chat_ids or (user_id is not None and str(user_id) in users)
+
+    def updates(self, offset: int | None = None, wait: int = 0) -> list[dict]:
+        payload = {"timeout": wait, "allowed_updates": ["message"]}
+        if offset is not None:
+            payload["offset"] = offset
+        return self._post("getUpdates", payload).get("result", [])
 
     def recent_chats(self) -> list[tuple[str, str]]:
         """Chats that have messaged the bot recently: used once during setup to find the chat id."""

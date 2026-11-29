@@ -201,7 +201,7 @@ class EngineTests(Base):
     def test_trip_spending_kept_out_of_weekly(self):
         txns = [tx("2027-02-11", -160, "COLES QUEENSTOWN"), tx("2027-02-11", -2900, "CAFE QUEENSTOWN")]
         msgs = "\n".join(self.run_engine(txns, "2027-02-11T20:00"))
-        self.assertNotIn("Groceries", msgs)
+        self.assertNotIn("Groceries: $160", msgs)  # no weekly grocery alert for trip spending
         self.assertIn("NZ trip: $3,060 spent of $3,500", msgs)
 
     def test_weekly_summary_sunday_evening(self):

@@ -9,6 +9,7 @@ from __future__ import annotations
 import csv
 import hashlib
 import io
+import re
 from datetime import date, datetime
 from pathlib import Path
 
@@ -33,6 +34,32 @@ def _date(s: str) -> date:
     raise ValueError(f"Unrecognised date: {s!r}")
 
 
+_CARD_DATE = re.compile(r"\b(?:V\d{4}|POS)\s+(\d{2})/(\d{2})\b")
+_VALUE_DATE = re.compile(r"Value Date:\s*(\d{2})/(\d{2})/(\d{4})")
+
+
+def purchase_date(posted: date, desc: str) -> date:
+    """Banks list card purchases by the day they posted; the description often holds
+    the day they happened ("V5069 25/10 COLES…", "Value Date: 24/10/2026"). Use that."""
+    m = _VALUE_DATE.search(desc)
+    if m:
+        try:
+            return date(int(m.group(3)), int(m.group(2)), int(m.group(1)))
+        except ValueError:
+            return posted
+    m = _CARD_DATE.search(desc)
+    if m:
+        dd, mm = int(m.group(1)), int(m.group(2))
+        year = posted.year - 1 if mm > posted.month else posted.year
+        try:
+            d = date(year, mm, dd)
+        except ValueError:
+            return posted
+        if 0 <= (posted - d).days <= 10:
+            return d
+    return posted
+
+
 def _num(s: str) -> float:
     return float(str(s).replace("$", "").replace(",", "").strip() or 0)
 
@@ -54,7 +81,7 @@ def read(path: str | Path, account: str) -> list[Transaction]:
         out.append(
             Transaction(
                 id=base if n == 0 else f"{base}-{n}",
-                date=d,
+                date=purchase_date(d, desc),
                 amount=amt,
                 description=desc.strip(),
                 account=account,

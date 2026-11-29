@@ -56,7 +56,10 @@ def period_for(kind: str, today: date) -> Period:
 
 
 class Engine:
-    def __init__(self, cfg: Config, state: State, now: datetime):
+    def __init__(self, cfg: Config, state: State, now: datetime, ai=None, gold_price=None, gold_change=None):
+        self.ai = ai
+        self.gold_price = gold_price
+        self.gold_change = gold_change
         self.cfg = cfg
         self.state = state
         self.now = now
@@ -240,8 +243,18 @@ class Engine:
             if weekly:
                 lines = [self.budget_line(b, self.spent(txns, b.key, wk.start, wk.end), wk) for b in weekly]
                 out.append("📊 Midweek check\n" + "\n".join(lines))
+        if wd in self.cfg.safe_days and hr >= self.cfg.safe_hour and self.once(f"safe:{self.today}"):
+            if self.cfg.incomes or self.cfg.bills or self.cfg.budgets:
+                out.append(self.safe_message(txns, balances))
         if wd == self.cfg.summary_day and hr >= self.cfg.summary_hour and self.once(f"summary:{wk.id}"):
             out.append(self.weekly_summary(txns, balances))
+        if (
+            self.cfg.invest_enabled
+            and self.today.day >= self.cfg.invest_review_day
+            and (self.today.day > self.cfg.invest_review_day or hr >= self.cfg.invest_review_hour)
+            and self.once(f"invest:{self.today:%Y-%m}")
+        ):
+            out.append(self.invest_message(txns, balances))
         if self.today.day >= self.cfg.savings_check_day and self.cfg.monthly_savings_target:
             if self.once(f"savings:{self.today:%Y-%m}"):
                 saved = self.savings_this_month(txns)
@@ -275,7 +288,32 @@ class Engine:
             lines.append(f"🏠 House fund: {money(fund)} of {money(self.cfg.house_goal)}{when} ({pct:.0f}%)")
         return lines
 
+    def facts(self, txns, balances) -> dict:
+        from . import facts as facts_mod
+
+        return facts_mod.build(self.cfg, txns, balances, self.now, self.gold_price, self.gold_change)
+
+    def safe_message(self, txns, balances) -> str:
+        from . import money as money_mod
+        from . import texts
+
+        return texts.safe_text(money_mod.safe_to_spend(self.cfg, txns, balances, self.today), self.facts(txns, balances))
+
+    def invest_message(self, txns, balances) -> str:
+        from . import money as money_mod
+        from . import texts
+
+        return texts.invest_text(money_mod.pots(self.cfg, txns, balances, self.today), self.facts(txns, balances))
+
     def weekly_summary(self, txns, balances) -> str:
+        text = self._weekly_summary(txns, balances)
+        if self.ai is not None and getattr(self.ai, "enabled", False) and self.cfg.ai_tip_in_summary:
+            tip = self.ai.tip(self.facts(txns, balances))
+            if tip:
+                text += f"\n💡 {tip}"
+        return text
+
+    def _weekly_summary(self, txns, balances) -> str:
         wk = period_for("week", self.today)
         lines = [f"🗓️ Weekly money check ({wk.start:%d %b}–{wk.end:%d %b})"]
         for b in self.cfg.budgets:

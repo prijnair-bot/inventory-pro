@@ -19,6 +19,9 @@ from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
 
+from .recurring import Recurring
+from .recurring import parse as parse_recurring
+
 DEFAULT_PATH = Path(__file__).resolve().parent.parent / "config.toml"
 
 
@@ -36,7 +39,8 @@ class Trip:
     name: str
     start: date
     end: date
-    budget: float
+    budget: float  # spending money during the trip
+    still_to_pay: float = 0.0  # bookings not yet charged
 
 
 @dataclass
@@ -82,6 +86,27 @@ class Config:
     # extra categorisation and transfer rules (personal merchant names live here)
     extra_rules: dict[str, list[str]] = field(default_factory=dict)
     internal_patterns: list[str] = field(default_factory=list)
+    # pay days and bills (for "safe to spend")
+    incomes: list[Recurring] = field(default_factory=list)
+    bills: list[Recurring] = field(default_factory=list)
+    spend_accounts: list[str] = field(default_factory=list)  # empty = every everyday account
+    safe_buffer: float = 300.0
+    safe_days: list[int] = field(default_factory=lambda: [0, 3])  # Monday and Thursday
+    safe_hour: int = 8
+    # savings pots and investing
+    emergency_fund: float = 0.0
+    invest_enabled: bool = True
+    invest_review_day: int = 15
+    invest_review_hour: int = 19
+    invest_split: dict[str, float] = field(default_factory=dict)  # e.g. {"Gold": 0.6, "Shares ETF": 0.4}
+    gold_grams: float = 0.0
+    other_investments: float = 0.0
+    gold_price_per_gram: float | None = None  # manual price (AUD) if the live lookup is unavailable
+    # AI
+    ai_enabled: bool = True
+    ai_model: str = "claude-haiku-5-5"
+    ai_language: str = "English"
+    ai_tip_in_summary: bool = True
 
     def account(self, key: str) -> Account | None:
         return next((a for a in self.accounts if a.key == key), None)
@@ -155,7 +180,33 @@ def parse(data: dict) -> Config:
             )
         )
     for t in data.get("trips", []):
-        cfg.trips.append(Trip(t["name"], _date(t["start"]), _date(t["end"]), float(t.get("budget", 0))))
+        cfg.trips.append(
+            Trip(t["name"], _date(t["start"]), _date(t["end"]), float(t.get("budget", 0)), float(t.get("still_to_pay", 0)))
+        )
+    cfg.incomes = [parse_recurring(x) for x in data.get("income", [])]
+    cfg.bills = [parse_recurring(x) for x in data.get("bills", [])]
+    st = data.get("safe_to_spend", {})
+    cfg.spend_accounts = list(st.get("accounts", []))
+    cfg.safe_buffer = float(st.get("buffer", 300))
+    cfg.safe_days = [_day(d, 0) for d in st.get("days", ["mon", "thu"])]
+    cfg.safe_hour = int(st.get("hour", 8))
+    pots = data.get("pots", {})
+    cfg.emergency_fund = float(pots.get("emergency_fund", 0))
+    inv = data.get("invest", {})
+    cfg.invest_enabled = bool(inv.get("enabled", True))
+    cfg.invest_review_day = int(inv.get("review_day", 15))
+    cfg.invest_review_hour = int(inv.get("review_hour", 19))
+    cfg.invest_split = {k: float(v) for k, v in inv.get("split", {}).items()}
+    h = data.get("holdings", {})
+    cfg.gold_grams = float(h.get("gold_grams", 0))
+    cfg.other_investments = float(h.get("other_investments", 0))
+    gp = h.get("gold_price_per_gram_aud")
+    cfg.gold_price_per_gram = float(gp) if gp else None
+    ai = data.get("ai", {})
+    cfg.ai_enabled = bool(ai.get("enabled", True))
+    cfg.ai_model = ai.get("model", "claude-haiku-5-5")
+    cfg.ai_language = ai.get("language", "English")
+    cfg.ai_tip_in_summary = bool(ai.get("tip_in_summary", True))
     for r in data.get("reminders", []):
         cfg.reminders.append(Reminder(_date(r["on"]), r["text"]))
     return cfg
