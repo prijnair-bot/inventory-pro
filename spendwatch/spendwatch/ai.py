@@ -33,7 +33,9 @@ class AI:
         self.cfg = cfg
         self.model = cfg.ai_model
         self._client = client
-        self.enabled = cfg.ai_enabled and (client is not None or bool(os.environ.get("ANTHROPIC_API_KEY")))
+        key = os.environ.get("ANTHROPIC_API_KEY", "").strip()
+        # "none" lets the Firebase secret exist without turning the AI on
+        self.enabled = cfg.ai_enabled and (client is not None or (bool(key) and key.lower() != "none"))
 
     def client(self):
         if self._client is None:

@@ -9,7 +9,9 @@ Commands
   facts            print the money snapshot the bot and AI work from
   telegram-setup   find the chat id of your Telegram group
   telegram-test    send a test message
+  telegram-webhook point the bot at the Firebase function (or show / remove it)
   basiq-connect    create the Open Banking user and print the bank consent link
+  basiq-accounts   list the accounts Open Banking can see (to fill in the config)
 """
 
 from __future__ import annotations
@@ -77,20 +79,16 @@ def _extras(cfg, state, now, args):
 
 
 def cmd_run(args) -> int:
+    from . import service
+
     cfg = config_mod.load(args.config)
     now = _now(cfg, args.now)
-    today = now.date()
-    txns, balances = load(cfg, args, now)
     state = State(args.state)
-    ai, price, change = _extras(cfg, state, now, args)
-    engine = Engine(cfg, state, now, ai=ai, gold_price=price, gold_change=change)
-    msgs = engine.run(txns, balances)
     notifier = Console() if args.dry_run else Telegram()
-    for m in msgs:
-        notifier.send(m)
-    state.save(today)
-    # Logs may be public (GitHub Actions): print counts only, never amounts or merchants.
-    print(f"spendwatch: {len(txns)} transactions checked, {len(msgs)} message(s) sent", file=sys.stderr)
+    load_fn = (lambda: load(cfg, args, now)) if args.csv else None
+    checked, sent = service.run_checks(cfg, state, now, notifier, load=load_fn, ai_enabled=not args.no_ai)
+    # Logs may be public: print counts only, never amounts or merchants.
+    print(f"spendwatch: {checked} transactions checked, {sent} message(s) sent", file=sys.stderr)
     return 0
 
 
@@ -135,7 +133,7 @@ def cmd_poll(args) -> int:
     without it, it keeps long-polling (for a computer that stays on)."""
     import time
 
-    from .bot import handle
+    from . import service
 
     tg = Telegram()
     state = State(args.state)
@@ -150,17 +148,12 @@ def cmd_poll(args) -> int:
                 return 1
             time.sleep(10)
             continue
+        cfg = config_mod.load(args.config)
         for u in updates:
             state.data["telegram_offset"] = u["update_id"] + 1
-            msg = u.get("message") or {}
-            chat = msg.get("chat") or {}
-            text = msg.get("text")
-            if not text or not tg.allowed(chat.get("id"), (msg.get("from") or {}).get("id")):
-                continue
-            ctx, _ = _context(args)  # fresh numbers for every question
-            reply = handle(text, ctx, private=chat.get("type") == "private")
-            if reply:
-                tg.send_to(chat["id"], reply)
+            now = _now(cfg, getattr(args, "now", None))
+            load_fn = (lambda: load(cfg, args, now)) if args.csv else None
+            if service.answer_update(u, cfg, tg, now, state=state, load=load_fn, ai_enabled=not args.no_ai):
                 answered += 1
         state.save(_now(config_mod.load(args.config), None).date())
         if args.once:
@@ -221,9 +214,49 @@ def cmd_telegram_setup(args) -> int:
     return 0
 
 
+def cmd_telegram_webhook(args) -> int:
+    """Point the bot at the Firebase function (instant replies), show its status, or remove it."""
+    tg = Telegram(require_chat=False)
+    if args.delete:
+        tg._post("deleteWebhook", {})
+        print("Webhook removed. The bot can be polled again with `poll`.")
+        return 0
+    if args.url:
+        secret = os.environ.get("TELEGRAM_WEBHOOK_SECRET", "")
+        if not secret:
+            print("Set TELEGRAM_WEBHOOK_SECRET first (the same value as the Firebase secret).")
+            return 1
+        tg._post("setWebhook", {"url": args.url, "secret_token": secret, "allowed_updates": ["message"],
+                                "drop_pending_updates": True})
+        print("Webhook set.")
+    info = tg._post("getWebhookInfo", {}).get("result", {})
+    print(f"url: {info.get('url') or '(none)'}")
+    print(f"pending messages: {info.get('pending_update_count', 0)}")
+    if info.get("last_error_message"):
+        print(f"last error: {info['last_error_message']}")
+    return 0
+
+
 def cmd_telegram_test(args) -> int:
     Telegram().send("✅ SpendWatch test message. Alerts will arrive in this chat.")
     print("sent")
+    return 0
+
+
+def cmd_basiq_accounts(args) -> int:
+    """List the accounts Open Banking can see, to fill in `match` in the config."""
+    from .sources.basiq import Basiq, map_accounts
+
+    cfg = config_mod.load(args.config) if (args.config or os.environ.get("SPENDWATCH_CONFIG") or config_mod.DEFAULT_PATH.exists()) else config_mod.Config()
+    accts = Basiq().accounts()
+    keys = map_accounts(cfg, accts)
+    for a in accts:
+        number = str(a.get("accountNo", ""))
+        product = ((a.get("class") or {}).get("product")) or ""
+        key = keys.get(a["id"], "")
+        mapped = key if cfg.account(key) else "(not in config yet)"
+        print(f"{a.get('institution', '')[:12]:12}  ...{number[-4:]:4}  {a.get('name', '')[:28]:28}  {product[:20]:20}  -> {mapped}")
+    print("\nPut the last 4+ digits of each account number in `match` under [accounts.*] in config.toml.")
     return 0
 
 
@@ -288,6 +321,13 @@ def main(argv=None) -> int:
 
     sub.add_parser("telegram-setup", help="list chats the bot can see, to find the group chat id").set_defaults(fn=cmd_telegram_setup)
     sub.add_parser("telegram-test", help="send a test message").set_defaults(fn=cmd_telegram_test)
+
+    wh = sub.add_parser("telegram-webhook", help="send Telegram messages to a webhook URL (Firebase), or show/remove it")
+    wh.add_argument("--url", help="the telegram function's URL from `firebase deploy`")
+    wh.add_argument("--delete", action="store_true", help="remove the webhook")
+    wh.set_defaults(fn=cmd_telegram_webhook)
+
+    sub.add_parser("basiq-accounts", help="list the accounts Open Banking can see").set_defaults(fn=cmd_basiq_accounts)
 
     bq = sub.add_parser("basiq-connect", help="create the Basiq user and print the bank consent link")
     bq.add_argument("--email", help="email for the new Basiq user (only needed the first time)")

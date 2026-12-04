@@ -160,9 +160,10 @@ def balances(cfg: Config, accounts: list[dict]) -> dict[str, float]:
     return out
 
 
-def fetch(cfg: Config, since: date, client: Basiq | None = None) -> tuple[list[Transaction], dict[str, float]]:
+def fetch(cfg: Config, since: date, client: Basiq | None = None, refresh: bool = True) -> tuple[list[Transaction], dict[str, float]]:
     client = client or Basiq()
-    client.refresh()
+    if refresh:
+        client.refresh()
     accts = client.accounts()
     ids = map_accounts(cfg, accts)
     txns = []

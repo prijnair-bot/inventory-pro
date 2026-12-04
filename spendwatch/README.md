@@ -7,8 +7,10 @@ house deposit is tracking, and whether any savings are free for gold or other
 investments. You can also ask it questions, answered by a low-cost AI model
 (Claude Haiku 5.5) from numbers the program has calculated.
 
-It runs every 2 hours on GitHub Actions (free) and needs no server. The only
-dependency is the Anthropic SDK, for the optional AI answers.
+It runs on **Firebase** (two Cloud Functions in Sydney, inside the free allowance of the
+Blaze plan): an hourly check that sends alerts, and a Telegram webhook so the bot answers
+within seconds. **Setup guide: [FIREBASE.md](FIREBASE.md).** It can also run from any
+computer with `python -m spendwatch run` and `poll`.
 
 ## What it sends
 
@@ -43,9 +45,8 @@ In the Telegram group (or a private chat with the bot):
 | `/trips` | Trip money |
 | `/ask can we afford a $200 dinner on Saturday?` | An AI answer from your numbers |
 
-In a private chat any message is treated as a question. For now the bot checks
-for messages every 2 hours, so answers come at the next run; moving it to a
-webhook (e.g. Firebase) will make them instant.
+In a private chat any message is treated as a question. On Firebase the bot
+answers within seconds.
 
 ## How savings are split
 
@@ -73,9 +74,9 @@ numbers from your own rules, not financial advice.
 This repository is public, so nothing personal is committed:
 
 - Your real config (names, account numbers, budgets, local shop names) lives in
-  the `SPENDWATCH_CONFIG` **repository secret**, or a git-ignored `config.toml` locally.
+  the `SPENDWATCH_CONFIG` **Firebase secret**, or a git-ignored `config.toml` locally.
 - Keys and tokens are repository secrets.
-- The workflow log prints only counts ("212 transactions checked, 1 message sent").
+- Logs print only counts ("212 transactions checked, 1 message sent").
 - The saved state holds hashed alert keys, the Telegram message position and the
   public gold price: no balances, purchases or names.
 - Bank access is read-only through the Consumer Data Right; no bank password is
@@ -134,25 +135,10 @@ With CSV files, pass balances to try safe-to-spend and pots offline:
 you can add your local shops under `[rules]`. `backtest` replays the history
 and prints every alert that would have fired.
 
-### 4. GitHub secrets and schedule
+### 4. Deploy
 
-In the repository: **Settings → Secrets and variables → Actions → New repository secret**:
-
-| Secret | Value |
-|---|---|
-| `SPENDWATCH_CONFIG` | the whole contents of your `config.toml` |
-| `TELEGRAM_BOT_TOKEN` | from BotFather |
-| `TELEGRAM_CHAT_ID` | the group id |
-| `BASIQ_API_KEY` | from the Basiq dashboard |
-| `BASIQ_USER_ID` | printed by `basiq-connect` |
-| `ANTHROPIC_API_KEY` | from console.anthropic.com (optional: enables `/ask` and tips) |
-| `TELEGRAM_ALLOWED_USERS` | optional: your Telegram user ids, comma-separated, to allow private chats with the bot |
-
-The workflow in `.github/workflows/spendwatch.yml` must be on the **default branch** for the
-schedule to run. Trigger it once by hand (Actions → SpendWatch → Run workflow): the first
-run sends a "connected" message with the current status and then alerts start.
-
-To change a budget later, edit the `SPENDWATCH_CONFIG` secret; the next run picks it up.
+Follow [FIREBASE.md](FIREBASE.md): store the config and keys as Firebase secrets, deploy
+the two functions, and point Telegram at the webhook. GitHub Actions now only runs the tests.
 
 ## Development
 
@@ -168,5 +154,5 @@ Code layout:
 - `facts.py` (the snapshot), `ai.py` (Claude), `bot.py` (Telegram commands)
 - `prices.py` (gold price), `notify.py` (Telegram), `state.py` (what was sent)
 
-`bot.handle()` takes one message and returns the reply, so a webhook (such as a
-Firebase Cloud Function) can call it directly.
+- `service.py` (the two jobs: run the checks, answer a message), used by both the
+  command line and `main.py` (the Firebase functions)

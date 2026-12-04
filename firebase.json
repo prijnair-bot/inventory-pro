@@ -1,0 +1,24 @@
+{
+  "functions": [
+    {
+      "source": "spendwatch",
+      "codebase": "spendwatch",
+      "runtime": "python312",
+      "ignore": [
+        "venv",
+        ".git",
+        "**/__pycache__",
+        "tests",
+        ".state",
+        "config.toml",
+        "config.example.toml",
+        "*.csv",
+        "*.pdf",
+        "*.md"
+      ]
+    }
+  ],
+  "firestore": {
+    "rules": "firestore.rules"
+  }
+}

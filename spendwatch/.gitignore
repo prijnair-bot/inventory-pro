@@ -6,3 +6,8 @@ config.toml
 *.ofx
 *.qif
 __pycache__/
+# Firebase
+venv/
+.env
+.env.*
+!.env.example
