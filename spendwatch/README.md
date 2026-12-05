@@ -1,7 +1,8 @@
 # SpendWatch
 
 A small background agent that watches a household's CommBank and NAB accounts
-through Open Banking and keeps both partners up to date in a Telegram group:
+(from the CSV statements you send it each week, or through Open Banking) and keeps
+both partners up to date in a Telegram group:
 what's safe to spend until payday, when a budget runs ahead of plan, how the
 house deposit is tracking, and whether any savings are free for gold or other
 investments. You can also ask it questions, answered by a low-cost AI model
@@ -48,6 +49,86 @@ In the Telegram group (or a private chat with the bot):
 In a private chat any message is treated as a question. On Firebase the bot
 answers within seconds.
 
+## Weekly upload
+
+Open Banking isn't always available, so SpendWatch can work from bank statements
+instead: once a week, export a CSV from NetBank and NAB internet banking and send it to
+the Telegram group. Turn it on in `config.toml`:
+
+```toml
+[general]
+source = "upload"        # "basiq" = Open Banking
+
+[accounts.joint_everyday]
+label = "Joint everyday"
+aliases = ["joint", "commbank"]   # words that identify this account's uploads
+```
+
+### Exporting the CSV files
+
+Export the last 7–14 days each time. Overlapping dates are fine: transactions already
+saved are skipped. The first time, export about two months so budgets and savings have
+history to work from.
+
+**CommBank NetBank** (computer browser, netbank.com.au):
+1. Log on and open the account (e.g. the joint everyday account, or the credit card).
+2. Above the transaction list, choose **Export** (the download icon).
+3. Pick the date range, choose **CSV**, and export. The file is usually called `CSVData.csv`.
+
+**NAB internet banking** (computer browser, nab.com.au):
+1. Log in and open the account, then **Transaction history**.
+2. Set the date range, choose **Export** → **CSV**, and download.
+   The NAB file includes the account number, so the bot recognises it without a caption.
+
+The banks move these buttons around from time to time; look for "Export" or "Download"
+next to the transaction list. The CommBank app's own CSV (with a "Transaction Date"
+header) works too.
+
+### Sending them to the bot
+
+Drop each file into the Telegram group and type a caption on it:
+
+| Account | Caption |
+|---|---|
+| CommBank joint everyday | `joint` |
+| NAB joint (groceries) | `nab` (optional: the account number in the file is enough) |
+| CommBank credit card | `card` |
+
+The captions are the `aliases` in `config.toml`; any alias or account key works, in any
+case (`saver` for the savings account, for example). Without a caption the bot tries the
+file name, the NAB account number, then the transactions it already holds; if it still
+can't tell, it asks you to send the file again with a caption.
+
+The bot replies with what was new and what's left in each budget:
+
+```
+✅ CommBank joint everyday: 47 new transactions (2–8 Dec), balance $1,234.
+• Groceries: $25 left this week
+• Eating out & takeaway: $62 left this week
+```
+
+It then runs the usual checks straight away, so a budget alert fires as soon as the
+statement shows it. The balance comes from the newest row of the export (credit card
+exports have no balance column). If an account with aliases hasn't been sent for a week,
+the bot reminds you on **Sunday after 3pm**: `📥 Time for this week's statements: joint, NAB, card.`
+
+Only the household's chat (and the people in `TELEGRAM_ALLOWED_USERS`) can upload; files
+from anyone else are ignored. Telegram groups hide files from bots unless the bot's
+**privacy mode is off**: in @BotFather send `/setprivacy`, pick the bot, choose **Disable**,
+then remove the bot from the group and add it again.
+
+**On the command line**, load files into a local store (`.state/txns.json`, git-ignored),
+for testing or to backfill history:
+
+```sh
+python -m spendwatch import-csv CSVData.csv --account joint
+python -m spendwatch import-csv nab-export.csv          # account worked out from the file
+python -m spendwatch ask /safe                          # reads the same store
+```
+
+On Firebase the transactions are kept in Firestore: one document per account per
+month in `spendwatch_txns`, and the latest balances in `spendwatch/balances`.
+
 ## How savings are split
 
 1. **Emergency fund** (`[pots] emergency_fund`): kept in cash.
@@ -76,9 +157,13 @@ This repository is public, so nothing personal is committed:
 - Your real config (names, account numbers, budgets, local shop names) lives in
   the `SPENDWATCH_CONFIG` **Firebase secret**, or a git-ignored `config.toml` locally.
 - Keys and tokens are repository secrets.
-- Logs print only counts ("212 transactions checked, 1 message sent").
-- The saved state holds hashed alert keys, the Telegram message position and the
+- Logs print only counts ("212 transactions checked, 1 message sent",
+  "csv upload, 52 rows, 47 new").
+- The saved alert state holds hashed alert keys, the Telegram message position and the
   public gold price: no balances, purchases or names.
+- With weekly uploads, the transactions and balances from your statements are kept in
+  your own Firestore database (or `.state/txns.json` locally). The security rules block
+  all access except the functions themselves.
 - Bank access is read-only through the Consumer Data Right; no bank password is
   stored anywhere. You can withdraw consent at any time in your bank's app.
 
@@ -100,6 +185,8 @@ zone → Change visibility).
 4. Test: `TELEGRAM_BOT_TOKEN=<token> TELEGRAM_CHAT_ID=<id> python -m spendwatch telegram-test`
 
 ### 2. Open Banking (Basiq)
+
+Skip this step with the [weekly upload](#weekly-upload) (`source = "upload"`).
 
 1. Sign up at [basiq.io](https://basiq.io), create an application, and copy its **API key**.
    Check the current pricing on their site; connections for a household are a few dollars a month.
@@ -148,7 +235,7 @@ python -m unittest discover -s tests -v
 
 Code layout:
 
-- `sources/` (Basiq, CSV) → `categorize.py` (rules)
+- `sources/` (Basiq, CSV, `store.py` for uploaded statements) → `categorize.py` (rules)
 - `recurring.py` (pay days, bills) and `money.py` (safe to spend, pots, free to invest)
 - `engine.py` (which alerts are due) and `texts.py` (message wording)
 - `facts.py` (the snapshot), `ai.py` (Claude), `bot.py` (Telegram commands)

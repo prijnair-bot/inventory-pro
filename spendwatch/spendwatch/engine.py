@@ -20,6 +20,11 @@ from .state import State
 EMOJI = {"groceries": "🛒", "eating_out": "🍽️", "shopping": "🛍️", "overseas": "🌏", "trip": "✈️"}
 TRIP_CATS = DISCRETIONARY | {"travel", "transport", "fuel"}
 
+# CSV uploads (source = "upload"): nudge on Sunday afternoon for accounts not sent in a week
+UPLOAD_REMINDER_DAY = 6  # Sunday
+UPLOAD_REMINDER_HOUR = 15
+UPLOAD_EVERY_DAYS = 7
+
 
 def money(x: float) -> str:
     return f"${x:,.0f}"
@@ -56,7 +61,9 @@ def period_for(kind: str, today: date) -> Period:
 
 
 class Engine:
-    def __init__(self, cfg: Config, state: State, now: datetime, ai=None, gold_price=None, gold_change=None):
+    def __init__(self, cfg: Config, state: State, now: datetime, ai=None, gold_price=None, gold_change=None,
+                 uploads: dict[str, date] | None = None):
+        self.uploads = uploads  # last CSV upload per account (source = "upload"), None if not tracked
         self.ai = ai
         self.gold_price = gold_price
         self.gold_change = gold_change
@@ -132,6 +139,7 @@ class Engine:
         msgs += self.grocery_trip_alert(txns)
         msgs += self.trip_alerts(txns)
         msgs += self.reminders()
+        msgs += self.upload_reminder()
         msgs += self.scheduled(txns, balances)
         return msgs
 
@@ -233,6 +241,21 @@ class Engine:
             if r.on <= self.today <= r.on + timedelta(days=3) and self.once("reminder:" + State.fingerprint(r.on, r.text)):
                 out.append(f"⏰ Reminder: {r.text}")
         return out
+
+    def upload_reminder(self) -> list[str]:
+        """Once on Sunday afternoon: which accounts (those with aliases) haven't had a CSV
+        uploaded in the last week."""
+        if self.cfg.source != "upload" or self.uploads is None:
+            return []
+        if self.today.weekday() != UPLOAD_REMINDER_DAY or self.now.hour < UPLOAD_REMINDER_HOUR:
+            return []
+        due = [
+            a for a in self.cfg.accounts
+            if a.aliases and (a.key not in self.uploads or (self.today - self.uploads[a.key]).days >= UPLOAD_EVERY_DAYS)
+        ]
+        if not due or not self.once(f"upload:{period_for('week', self.today).id}"):
+            return []
+        return ["📥 Time for this week's statements: " + ", ".join(a.short_name for a in due) + "."]
 
     def scheduled(self, txns, balances) -> list[str]:
         out = []

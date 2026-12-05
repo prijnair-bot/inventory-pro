@@ -56,12 +56,19 @@ class Account:
     kind: str = "everyday"  # everyday | savings | credit_card | loan
     basiq_id: str = ""
     match: str = ""  # substring of account number / name used to map Basiq accounts
+    aliases: list[str] = field(default_factory=list)  # names used to recognise CSV uploads, e.g. ["joint", "commbank"]
+
+    @property
+    def short_name(self) -> str:
+        """The name used in reminders: the first alias, else the key."""
+        return self.aliases[0] if self.aliases else self.key
 
 
 @dataclass
 class Config:
     timezone: str = "Australia/Sydney"
     lookback_days: int = 45
+    source: str = "basiq"  # where transactions come from: "basiq" (Open Banking) or "upload" (CSV files sent to the bot)
     accounts: list[Account] = field(default_factory=list)
     budgets: list[Budget] = field(default_factory=list)
     trips: list[Trip] = field(default_factory=list)
@@ -142,6 +149,7 @@ def parse(data: dict) -> Config:
     cfg = Config(
         timezone=g.get("timezone", "Australia/Sydney"),
         lookback_days=int(g.get("lookback_days", 45)),
+        source=str(g.get("source", "basiq")).strip().lower(),
         large_purchase=float(a.get("large_purchase", 150)),
         grocery_trip_nudge=int(a.get("grocery_trip_nudge", 3)),
         bnpl_alert_from=_date(a.get("bnpl_alert_from")),
@@ -167,6 +175,7 @@ def parse(data: dict) -> Config:
                 kind=acc.get("kind", "everyday"),
                 basiq_id=acc.get("basiq_id", ""),
                 match=acc.get("match", ""),
+                aliases=[str(x) for x in acc.get("aliases", [])],
             )
         )
     for key, b in data.get("budgets", {}).items():
@@ -209,6 +218,8 @@ def parse(data: dict) -> Config:
     cfg.ai_tip_in_summary = bool(ai.get("tip_in_summary", True))
     for r in data.get("reminders", []):
         cfg.reminders.append(Reminder(_date(r["on"]), r["text"]))
+    if cfg.source not in ("basiq", "upload"):
+        raise ValueError(f'[general] source must be "basiq" or "upload", not {cfg.source!r}')
     return cfg
 
 

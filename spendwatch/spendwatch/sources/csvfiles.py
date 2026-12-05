@@ -1,7 +1,7 @@
 """Read bank CSV exports (CommBank NetBank / app, NAB internet banking).
 
-Used for the offline ``report`` command, for back-testing alerts against past
-months, and as a fallback when Open Banking is not connected.
+Used for the weekly CSV upload to the Telegram bot (``source = "upload"``), the
+offline ``report`` command, and for back-testing alerts against past months.
 """
 
 from __future__ import annotations
@@ -64,13 +64,59 @@ def _num(s: str) -> float:
     return float(str(s).replace("$", "").replace(",", "").strip() or 0)
 
 
+def _maybe_num(s: str) -> float | None:
+    try:
+        return _num(s) if str(s).strip() else None
+    except ValueError:
+        return None
+
+
+def decode(raw: bytes) -> str:
+    """Bank exports are UTF-8 (sometimes with a BOM); older ones can be Windows-1252."""
+    try:
+        return raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return raw.decode("cp1252", errors="replace")
+
+
+def _rows(text: str) -> list[list[str]]:
+    return [r for r in csv.reader(io.StringIO(text)) if any(c.strip() for c in r)]
+
+
+def _head(rows: list[list[str]]) -> list[str]:
+    return [c.strip().lower() for c in rows[0]] if rows else []
+
+
+def is_nab(text: str) -> bool:
+    head = _head(_rows(text)[:1])
+    return "transaction details" in head and "merchant name" in head
+
+
+def nab_account_number(text: str) -> str:
+    """Digits of the "Account Number" column in a NAB export ("" if absent)."""
+    rows = _rows(text)
+    head = _head(rows)
+    if "account number" not in head or len(rows) < 2:
+        return ""
+    i = head.index("account number")
+    for r in rows[1:]:
+        digits = re.sub(r"\D", "", r[i]) if i < len(r) else ""
+        if digits:
+            return digits
+    return ""
+
+
 def read(path: str | Path, account: str) -> list[Transaction]:
-    text = Path(path).read_text(encoding="utf-8-sig")
-    rows = list(csv.reader(io.StringIO(text)))
-    rows = [r for r in rows if any(c.strip() for c in r)]
+    return read_text(Path(path).read_text(encoding="utf-8-sig"), account)
+
+
+def read_text(text: str, account: str) -> list[Transaction]:
+    """Parse one export. Each transaction keeps, in ``extra``, the running balance after it
+    (None if the export has no balance column), the date it posted and its row number."""
+    rows = _rows(text.lstrip("\ufeff"))
     if not rows:
         return []
-    head = [c.strip().lower() for c in rows[0]]
+    head = _head(rows)
     out: list[Transaction] = []
     seen: dict[str, int] = {}
 
@@ -87,6 +133,7 @@ def read(path: str | Path, account: str) -> list[Transaction]:
                 account=account,
                 merchant=merchant.strip(),
                 hint=hint.strip(),
+                extra={"balance": _maybe_num(bal), "posted": d, "row": len(out)},
             )
         )
 
@@ -103,6 +150,21 @@ def read(path: str | Path, account: str) -> list[Transaction]:
         for r in rows:
             add(_date(r[0]), _num(r[1]), r[2], bal=r[3] if len(r) > 3 else "")
     return out
+
+
+def latest_balance(txns: list[Transaction]) -> tuple[float, date] | None:
+    """The account balance after the most recent row, and the date it posted.
+
+    CommBank exports list the oldest row first and NAB the newest first, so the
+    latest row is the one with the latest posting date; within that day the file's
+    own order decides (last row if oldest-first, first row if newest-first)."""
+    rows = [t for t in txns if t.extra.get("balance") is not None]
+    if not rows:
+        return None
+    by_row = sorted(txns, key=lambda t: t.extra["row"])
+    newest_first = by_row[0].extra["posted"] > by_row[-1].extra["posted"]
+    pick = max(rows, key=lambda t: (t.extra["posted"], -t.extra["row"] if newest_first else t.extra["row"]))
+    return pick.extra["balance"], pick.extra["posted"]
 
 
 def read_many(specs: list[str]) -> list[Transaction]:

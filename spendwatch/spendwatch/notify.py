@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import urllib.error
+import urllib.parse
 import urllib.request
 
 LIMIT = 4000  # Telegram allows 4096 characters per message
@@ -51,6 +52,23 @@ class Telegram:
         chunks = [text[i : i + LIMIT] for i in range(0, len(text), LIMIT)] or [""]
         for chunk in chunks:
             self._post("sendMessage", {"chat_id": chat_id, "text": chunk, "disable_web_page_preview": True})
+
+    def download(self, file_id: str, max_bytes: int = 5_000_000) -> bytes:
+        """The contents of a file sent to the bot (getFile, then the file URL)."""
+        info = self._post("getFile", {"file_id": file_id}).get("result") or {}
+        path = info.get("file_path")
+        if not path:
+            raise RuntimeError("Telegram getFile returned no file path")
+        url = f"https://api.telegram.org/file/bot{self.token}/{urllib.parse.quote(path)}"
+        try:
+            with urllib.request.urlopen(url, timeout=60) as r:
+                data = r.read(max_bytes + 1)
+        except Exception as e:
+            # Never echo the URL or the error text: the URL contains the bot token.
+            raise RuntimeError(f"Telegram file download failed ({type(e).__name__})") from None
+        if len(data) > max_bytes:
+            raise RuntimeError("Telegram file is too large")
+        return data
 
     def allowed(self, chat_id, user_id=None) -> bool:
         """Only the household gets answers: the alert chat(s), or private chats with the

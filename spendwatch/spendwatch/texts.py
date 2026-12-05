@@ -12,7 +12,21 @@ def money(x: float) -> str:
 
 
 def day(d: date) -> str:
-    return d.strftime("%a %-d %b")
+    # Built by hand: "%-d" (no leading zero) works on Linux/Mac but not on Windows.
+    return f"{d:%a} {d.day} {d:%b}"
+
+
+def day_span(a: date, b: date) -> str:
+    """"2–8 Dec", "28 Nov–3 Dec", or with years when they differ."""
+    if a > b:
+        a, b = b, a
+    if a == b:
+        return f"{a.day} {a:%b}"
+    if (a.year, a.month) == (b.year, b.month):
+        return f"{a.day}–{b.day} {b:%b}"
+    if a.year == b.year:
+        return f"{a.day} {a:%b}–{b.day} {b:%b}"
+    return f"{a.day} {a:%b} {a.year}–{b.day} {b:%b} {b.year}"
 
 
 def budget_lines(facts: dict) -> list[str]:
@@ -92,7 +106,7 @@ def bills_text(facts: dict) -> str:
     if not rows:
         return "No bills set up in the config."
     return "📅 Bills in the next 14 days:\n" + "\n".join(
-        f"• {date.fromisoformat(r['date']):%a %-d %b}: {r['name']} {money(r['amount'])}" for r in rows
+        f"• {day(date.fromisoformat(r['date']))}: {r['name']} {money(r['amount'])}" for r in rows
     )
 
 
@@ -102,7 +116,7 @@ def trips_text(facts: dict) -> str:
     out = ["✈️ Trips:"]
     for t in facts["trips"]:
         start = date.fromisoformat(t["start"])
-        line = f"• {t['name']} ({start:%-d %b}): spending money {money(t['spending_budget'])}"
+        line = f"• {t['name']} ({start.day} {start:%b}): spending money {money(t['spending_budget'])}"
         if t["spent_so_far"]:
             line += f", spent {money(t['spent_so_far'])}"
         if t["bookings_still_to_pay"]:

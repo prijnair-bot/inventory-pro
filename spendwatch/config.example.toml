@@ -1,24 +1,36 @@
 # SpendWatch configuration: EXAMPLE.
 #
-# Copy to config.toml (git-ignored) for local use, and paste your real version
-# into the SPENDWATCH_CONFIG repository secret for the scheduled GitHub Action.
+# Copy to config.toml (git-ignored) for local use, and store your real version
+# in the SPENDWATCH_CONFIG Firebase secret (see FIREBASE.md).
 # Never commit your real config: it holds names, account numbers and budgets.
 
 [general]
 timezone = "Australia/Sydney"
 lookback_days = 45
+# Where transactions come from:
+#   "upload" = CSV exports from NetBank / NAB internet banking, sent to the Telegram group weekly
+#   "basiq"  = Open Banking through Basiq (the default)
+source = "upload"
 
 # ---------------------------------------------------------------- accounts
 # `match` is a piece of the account number or name as Open Banking reports it
 # (for CSV files, the key after the colon: --csv file.csv:joint_everyday).
+# NAB exports include the account number, so `match` also recognises NAB uploads.
 # kind: everyday | savings | credit_card | loan
+#
+# `aliases` (optional) are the words that identify an uploaded CSV, in the caption
+# or the file name (any case). The account key always works too. Accounts with
+# aliases get the Sunday reminder if nothing was uploaded for a week; the first
+# alias is the name used in that reminder.
 [accounts.joint_everyday]
 label = "Joint everyday"
 match = "1234"
+aliases = ["joint", "commbank"]
 
 [accounts.groceries_debit]
 label = "Grocery account"
 match = "5678"
+aliases = ["NAB", "grocery"]
 
 [accounts.savings]
 label = "House savings"
@@ -29,6 +41,7 @@ match = "9012"
 label = "Credit card"
 kind = "credit_card"
 match = "3456"
+aliases = ["card", "credit card"]
 
 # ----------------------------------------------------------------- budgets
 # period = "week" (Mon–Sun) or "month". Alerts fire once at each warn_at level.

@@ -10,6 +10,7 @@ Commands
   telegram-setup   find the chat id of your Telegram group
   telegram-test    send a test message
   telegram-webhook point the bot at the Firebase function (or show / remove it)
+  import-csv       load a bank CSV export into the local upload store (source = "upload")
   basiq-connect    create the Open Banking user and print the bank consent link
   basiq-accounts   list the accounts Open Banking can see (to fill in the config)
 """
@@ -21,6 +22,7 @@ import os
 import sys
 from collections import defaultdict
 from datetime import date, datetime, timedelta
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from . import config as config_mod
@@ -39,10 +41,20 @@ def _now(cfg, override: str | None) -> datetime:
     return datetime.now(tz)
 
 
-def _load_txns(cfg, args, since: date):
+def _store(args):
+    from .sources.store import DEFAULT_PATH, LocalStore
+
+    return LocalStore(getattr(args, "store", None) or os.environ.get("SPENDWATCH_STORE", DEFAULT_PATH))
+
+
+def _load_txns(cfg, args, since: date, today: date):
     if getattr(args, "csv", None):
         txns = csvfiles.read_many(args.csv)
         return [t for t in txns if t.date >= since], _csv_balances(args)
+    if cfg.source == "upload":
+        from .sources import store
+
+        return store.load(cfg, since, _store(args), today=today)
     from .sources import basiq
 
     return basiq.fetch(cfg, since)
@@ -60,7 +72,7 @@ def _csv_balances(args) -> dict[str, float]:
 def load(cfg, args, now):
     today = now.date()
     since = min(today - timedelta(days=cfg.lookback_days), today.replace(day=1) - timedelta(days=7))
-    txns, balances = _load_txns(cfg, args, since)
+    txns, balances = _load_txns(cfg, args, since, today)
     txns = [t for t in txns if t.date <= today]  # matters when replaying history with --now
     Categorizer(cfg).apply(txns)
     return txns, balances
@@ -86,7 +98,8 @@ def cmd_run(args) -> int:
     state = State(args.state)
     notifier = Console() if args.dry_run else Telegram()
     load_fn = (lambda: load(cfg, args, now)) if args.csv else None
-    checked, sent = service.run_checks(cfg, state, now, notifier, load=load_fn, ai_enabled=not args.no_ai)
+    checked, sent = service.run_checks(cfg, state, now, notifier, load=load_fn, ai_enabled=not args.no_ai,
+                                       store=_store(args) if cfg.source == "upload" else None)
     # Logs may be public: print counts only, never amounts or merchants.
     print(f"spendwatch: {checked} transactions checked, {sent} message(s) sent", file=sys.stderr)
     return 0
@@ -153,7 +166,8 @@ def cmd_poll(args) -> int:
             state.data["telegram_offset"] = u["update_id"] + 1
             now = _now(cfg, getattr(args, "now", None))
             load_fn = (lambda: load(cfg, args, now)) if args.csv else None
-            if service.answer_update(u, cfg, tg, now, state=state, load=load_fn, ai_enabled=not args.no_ai):
+            store = _store(args) if cfg.source == "upload" else None
+            if service.answer_update(u, cfg, tg, now, state=state, load=load_fn, ai_enabled=not args.no_ai, store=store):
                 answered += 1
         state.save(_now(config_mod.load(args.config), None).date())
         if args.once:
@@ -199,6 +213,37 @@ def cmd_backtest(args) -> int:
                 print(f"[{now:%a %d %b %H:%M}] {m}\n")
             state.data["initialized"] = True
         day += timedelta(days=1)
+    return 0
+
+
+def cmd_import_csv(args) -> int:
+    """Load one bank export into the local upload store (for testing and backfilling history)."""
+    from . import bot
+
+    cfg = config_mod.load(args.config)
+    store = _store(args)
+    path = Path(args.file)
+    text = csvfiles.decode(path.read_bytes())
+    probe = csvfiles.read_text(text, "?")
+    if not probe:
+        print(f"No transactions found in {path.name}.")
+        return 1
+    if args.account:
+        account = bot.resolve_account(cfg, args.account)
+        if not account:
+            names = ", ".join(n for a in cfg.accounts for n in [a.key, *a.aliases])
+            print(f"Unknown account {args.account!r}. Use one of: {names}")
+            return 1
+    else:
+        account = bot.detect_account(cfg, "", path.name, text, probe, stored=store.transactions)
+        if not account:
+            print("Couldn't tell which account this file is from. Add --account (a key or alias from the config).")
+            return 1
+    result = store.add(account, csvfiles.read_text(text, account), _now(cfg, args.now).date())
+    span = f" ({result.first} to {result.last})" if result.new else ""
+    # Counts only, never amounts.
+    print(f"{account}: {len(result.new)} new transaction(s){span}, {result.rows - len(result.new)} already stored "
+          f"-> {store.path}")
     return 0
 
 
@@ -272,6 +317,10 @@ def cmd_basiq_connect(args) -> int:
 
 
 def main(argv=None) -> int:
+    # Messages contain emoji; Windows consoles and pipes may default to a code page without them.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     p = argparse.ArgumentParser(prog="spendwatch", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--config", help="path to config.toml (default: SPENDWATCH_CONFIG env or ./config.toml)")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -283,6 +332,7 @@ def main(argv=None) -> int:
     r.add_argument("--state", default=os.environ.get("SPENDWATCH_STATE", ".state/state.json"))
     r.add_argument("--now", help="pretend it is this local time (ISO), for testing")
     r.add_argument("--no-ai", action="store_true", help="don't call the AI model")
+    r.add_argument("--store", help="upload store file (source = \"upload\"; default .state/txns.json)")
     r.set_defaults(fn=cmd_run)
 
     def data_args(sp):
@@ -291,6 +341,7 @@ def main(argv=None) -> int:
         sp.add_argument("--state", default=os.environ.get("SPENDWATCH_STATE", ".state/state.json"))
         sp.add_argument("--now", help="pretend it is this local time (ISO), for testing")
         sp.add_argument("--no-ai", action="store_true", help="don't call the AI model")
+        sp.add_argument("--store", help="upload store file (source = \"upload\"; default .state/txns.json)")
 
     a = sub.add_parser("ask", help="ask the money bot a question, e.g. ask /safe or ask how are groceries going?")
     a.add_argument("text", nargs="+")
@@ -318,6 +369,13 @@ def main(argv=None) -> int:
     bt.add_argument("--start", required=True)
     bt.add_argument("--end", required=True)
     bt.set_defaults(fn=cmd_backtest)
+
+    ic = sub.add_parser("import-csv", help="load a bank CSV export into the local upload store")
+    ic.add_argument("file", help="the CSV export from NetBank or NAB internet banking")
+    ic.add_argument("--account", help="account key or alias, e.g. joint (default: work it out from the file)")
+    ic.add_argument("--store", help="store file (default: SPENDWATCH_STORE or .state/txns.json)")
+    ic.add_argument("--now", help="pretend it is this local time (ISO), for testing")
+    ic.set_defaults(fn=cmd_import_csv)
 
     sub.add_parser("telegram-setup", help="list chats the bot can see, to find the group chat id").set_defaults(fn=cmd_telegram_setup)
     sub.add_parser("telegram-test", help="send a test message").set_defaults(fn=cmd_telegram_test)
